@@ -107,6 +107,7 @@ async function reload(){
     const [p,g,c]=await Promise.all([sb.from('perfis').select('config').maybeSingle(),selectAll('gastos'),selectAll('caixinha')]);
     if(p.error)throw p.error;
     S.config=p.data?normalize(p.data.config):null;S.gastos=g.map(fromRowG);S.caixa=c.map(fromRowM);S.loaded=true;S.doCache=0;render();
+    setTimeout(ofChecar,2500);
   }catch(e){console.error(e);
     if(S.doCache){const d=new Date(S.doCache);toast(`Sem conexão. Mostrando seus dados de ${d.toDateString()===new Date().toDateString()?'hoje, ':diaCurto(d)+', '}${pad(d.getHours())}:${pad(d.getMinutes())}.`)}
     else toast('Não deu para carregar seus dados. Confira a internet.')}
@@ -168,7 +169,7 @@ function enter(session){if(S.uid===session.user.id)return;S.uid=session.user.id;
   $('#acc-email').textContent=S.email;gate.hidden=true;drawLockCard();
   const c=cacheLer(S.uid);if(c){S.config=normalize(c.config);S.gastos=c.gastos;S.caixa=Array.isArray(c.caixa)?c.caixa:[];S.loaded=true;S.doCache=c.em||Date.now();render()}
   if(lockOn()){showLock();autoUnlock()}else reload()}
-function leave(){lockCfgSet(null);hideLock();cacheApagar();S.uid=null;S.config=null;S.gastos=[];S.caixa=[];S.loaded=false;S.doCache=0;mesSel=null;closeSheet();mostrarTela(0);history.replaceState({leve:1,tela:0,n:0},'');showGate('email')}
+function leave(){OF.pronto=null;OF.tentou=0;OF.ult=null;try{localStorage.removeItem(OF_KEY)}catch(e){}lockCfgSet(null);hideLock();cacheApagar();S.uid=null;S.config=null;S.gastos=[];S.caixa=[];S.loaded=false;S.doCache=0;mesSel=null;closeSheet();mostrarTela(0);history.replaceState({leve:1,tela:0,n:0},'');showGate('email')}
 async function init(){
   history.replaceState({leve:1,tela:0,n:0},'');
   const cfg=window.SOBRA_CONFIG||{};
@@ -915,21 +916,31 @@ const iaLinha='<p class="imp-ia" id="imp-ia"><span class="spin"></span>Ajustando
    Saídas viram gastos da conta; Resgate/Aplicação RDB viram movimentos da caixinha; entradas e pagamento de
    fatura ficam de fora. Ida e volta com a mesma pessoa e o mesmo valor em até 3 dias vem desmarcada. */
 function importarExtrato(rows,xD,xV,xI,xT){
-  const lin=[];let entradas=0,faturas=0,erros=0;
+  const lin=[];let erros=0;
   rows.forEach((r,n)=>{const m=/^(\d{2})\/(\d{2})\/(\d{4})$/.exec((r[xD]||'').trim()),v=num(r[xV]),t=(r[xT]||'').trim();
     if(!m||isNaN(v)||!t||Math.abs(v)>=1e7){erros++;return}
     const d=`${m[3]}-${m[2]}-${m[1]}`,cod=String((xI>=0&&r[xI])||`${d}-${t}-${v}`).trim().toLowerCase().replace(/[^a-z0-9-]+/g,'-').slice(0,100);
     lin.push({n,d,v,t,id:'ext-'+cod,quem:(t.split(' - ')[1]||'').toLowerCase().replace(/\s+/g,' ').trim()})});
+  revisarImport(lin,[],{erros});
+}
+/* Lista para conferir antes de importar: saídas da conta (extrato em CSV ou Open Finance), compras no crédito
+   (só Open Finance) e movimentos da caixinha. Cada linha da conta pode trazer o próprio tipo (l.tipo) e a descrição
+   já lida (l.x); sem isso, vale a leitura do texto do extrato. No Open Finance (op.of) o já importado nem aparece. */
+function revisarImport(lin,cartao,op){
+  op=op||{};let entradas=0,faturas=0,jaN=0;
   const gastos=[],caixa=[];
   lin.forEach(l=>{
-    if(/resgate rdb|dinheiro resgatado|resgate.*caixinha/i.test(l.t)&&l.v>0){caixa.push({id:l.id,data:l.d,valor:l.v,tipo:'resgate',n:l.n});return}
-    if(/aplica[cç][aã]o rdb|dinheiro guardado|aplica.*caixinha/i.test(l.t)&&l.v<0){caixa.push({id:l.id,data:l.d,valor:-l.v,tipo:'deposito'});return}
+    const tipo=l.tipo!==undefined?l.tipo:/resgate rdb|dinheiro resgatado|resgate.*caixinha/i.test(l.t)&&l.v>0?'resgate':/aplica[cç][aã]o rdb|dinheiro guardado|aplica.*caixinha/i.test(l.t)&&l.v<0?'deposito':/pagamento (de|da) fatura/i.test(l.t)?'fatura':null;
+    if(tipo==='resgate'&&l.v>0){caixa.push({id:l.id,data:l.d,valor:l.v,tipo:'resgate',n:l.n});return}
+    if(tipo==='deposito'&&l.v<0){caixa.push({id:l.id,data:l.d,valor:-l.v,tipo:'deposito'});return}
     if(l.v>0){entradas++;return}
-    if(/pagamento (de|da) fatura/i.test(l.t)){faturas++;return}
-    const x=lerExtrato(l.t),val=-l.v,dt=parseD(l.d);
+    if(tipo==='fatura'){faturas++;return}
+    const x=l.x||lerExtrato(l.t),val=-l.v,dt=parseD(l.d);
     const volta=l.quem&&lin.some(o=>o.v>0&&Math.abs(o.v-val)<0.005&&o.quem===l.quem&&Math.abs(parseD(o.d)-dt)<=3*864e5);
-    const ja=S.gastos.some(g=>g.id===l.id),parece=!ja&&S.gastos.some(g=>g.data===l.d&&Math.abs(+g.valor-val)<0.005&&(g.fonte==='conta'||g.fonte==='caixinha'));
-    gastos.push({id:l.id,n:l.n,data:l.d,desc:x.desc,valor:val,cat:x.cat,fonte:'conta',semIA:ja||!!x.pessoa,on:!ja&&!parece&&!volta,nota:ja?'já importado':parece?'parece já lançado':volta?'ida e volta':''})});
+    const ja=S.gastos.some(g=>g.id===l.id||g.id===l.id+'-cx'),parece=!ja&&S.gastos.some(g=>g.data===l.d&&Math.abs(+g.valor-val)<0.005&&(g.fonte==='conta'||g.fonte==='caixinha'));
+    const proprio=tipo==='proprio';
+    gastos.push({id:l.id,n:l.n,data:l.d,desc:x.desc,valor:val,cat:x.cat,fonte:'conta',ja,semIA:ja||!!x.pessoa,on:!ja&&!parece&&!volta&&!proprio,
+      nota:ja?'já importado':parece?'parece já lançado':volta?'ida e volta':proprio?'para outra conta sua':l.pendente?'pendente':''})});
   // Resgate seguido de gasto no mesmo dia: o gasto foi pago com a caixinha (fica fora do limite). O CSV não tem hora,
   // então vale o gasto mais perto do resgate no arquivo. Gasto maior que o resgate é dividido (caixinha + conta).
   caixa.filter(c=>c.tipo==='resgate').forEach(c=>{let resta=c.valor;
@@ -939,22 +950,37 @@ function importarExtrato(rows,xD,xV,xI,xT){
       else{const parte=round2(resta);gastos.push(Object.assign({},g,{id:g.id+'-cx',valor:parte,fonte:'caixinha',nota:'pago com a caixinha'}));
         g.valor=round2(g.valor-parte);g.nota='resto pela conta';resta=0}})});
   caixa.forEach(c=>{const ja=S.caixa.some(m=>m.id===c.id),parece=!ja&&S.caixa.some(m=>m.data===c.data&&m.tipo===c.tipo&&Math.abs(Math.abs(+m.valor)-c.valor)<0.005);
-    c.on=!ja&&!parece;c.nota=ja?'já importado':parece?'parece já lançado':''});
+    c.ja=ja;c.on=!ja&&!parece;c.nota=ja?'já importado':parece?'parece já lançado':''});
+  // compras no crédito (Open Finance): mesmas regras da fatura em CSV, já filtradas antes de chegar aqui
+  cartao.forEach(p=>{const ja=S.gastos.some(g=>g.id===p.id),parece=!ja&&S.gastos.some(g=>g.data===p.data&&Math.abs(+g.valor-p.valor)<0.005&&g.fonte==='cartao');
+    gastos.push(Object.assign({},p,{fonte:'cartao',ja,semIA:ja,on:!ja&&!parece,nota:ja?'já importado':parece?'parece já lançado':p.pendente?'pendente':''}))});
+  let lg=gastos,lc=caixa,deixN=0;
+  if(op.of){const deix=ofDeixados();lg=gastos.filter(g=>!g.ja);lc=caixa.filter(c=>!c.ja);jaN=gastos.length-lg.length+caixa.length-lc.length;
+    const n0=lg.length+lc.length;lg=lg.filter(g=>!deix.has(g.id));lc=lc.filter(c=>!deix.has(c.id));deixN=n0-lg.length-lc.length}
   const box=$('#imp-box');box.hidden=false;setTimeout(()=>box.scrollIntoView({block:'center',behavior:reduce?'auto':'smooth'}),60);
-  const fora=[entradas&&`${entradas} entrada(s)`,faturas&&`${faturas} pagamento(s) de fatura`,erros&&`${erros} linha(s) ilegível(is)`].filter(Boolean).join(', ');
-  box.innerHTML=`<p>Extrato da conta: ${gastos.length} saída(s)${caixa.length?` e ${caixa.length} movimento(s) da caixinha`:''}.${fora?` Ficaram de fora: ${fora}.`:''} Desmarcados: já lançados e idas e voltas. Saída logo depois de um resgate da caixinha entra como paga com a caixinha.</p>`+(gastos.length?iaLinha:'')+
-    (gastos.length?`<h3 class="imp-h">Saídas da conta</h3>`+gastos.map((p,i)=>`<div class="imp"><input type="checkbox" id="ix-${i}" ${p.on?'checked':''} aria-label="Importar ${esc(p.desc)}"><label for="ix-${i}" style="min-width:0"><b>${esc(p.desc)}</b><br><span style="color:var(--muted)">${esc(diaCurto(parseD(p.data)))} · ${money(p.valor)}${p.nota?' · '+esc(p.nota):''}</span></label><select id="ix-c-${i}" aria-label="Categoria">${CATS.map(c=>`<option value="${c.k}" ${c.k===p.cat?'selected':''}>${esc(c.n)}</option>`).join('')}</select></div>`).join(''):'')+
-    (caixa.length?`<h3 class="imp-h">Caixinha</h3>`+caixa.map((c,i)=>`<div class="imp" style="grid-template-columns:auto minmax(0,1fr)"><input type="checkbox" id="ic-${i}" ${c.on?'checked':''} aria-label="Importar movimento da caixinha"><label for="ic-${i}" style="min-width:0"><b>${c.tipo==='resgate'?'Resgate da caixinha':'Guardado na caixinha'}</b><br><span style="color:var(--muted)">${esc(diaCurto(parseD(c.data)))} · ${money(c.valor)}${c.nota?' · '+esc(c.nota):''}</span></label></div>`).join(''):'')+
-    (gastos.length||caixa.length?`<button class="primary" id="imp-ok" style="margin-top:10px">Importar selecionados</button>`:'');
-  gastos.forEach((p,i)=>{$('#ix-'+i).onchange=e=>p.on=e.target.checked;$('#ix-c-'+i).onchange=e=>{p.cat=e.target.value;p.manual=true}});
-  caixa.forEach((c,i)=>{$('#ic-'+i).onchange=e=>c.on=e.target.checked});
-  const ok=$('#imp-ok');if(ok)ok.onclick=async()=>{const sg=gastos.filter(p=>p.on),sc=caixa.filter(c=>c.on);ok.disabled=true;
+  const fora=[entradas&&`${entradas} entrada(s)`,faturas&&`${faturas} pagamento(s) de fatura`,op.pulados&&`${op.pulados} parcela(s), tarifa(s) ou fixo(s) do crédito`,op.erros&&`${op.erros} linha(s) ilegível(is)`].filter(Boolean).join(', ');
+  const conta=lg.filter(g=>g.fonte!=='cartao'),cred=lg.filter(g=>g.fonte==='cartao');
+  const linha=p=>{const i=lg.indexOf(p);return`<div class="imp"><input type="checkbox" id="ix-${i}" ${p.on?'checked':''} aria-label="Importar ${esc(p.desc)}"><label for="ix-${i}" style="min-width:0"><b>${esc(p.desc)}</b><br><span style="color:var(--muted)">${esc(diaCurto(parseD(p.data)))} · ${money(p.valor)}${p.nota?' · '+esc(p.nota):''}</span></label><select id="ix-c-${i}" aria-label="Categoria">${CATS.map(c=>`<option value="${c.k}" ${c.k===p.cat?'selected':''}>${esc(c.n)}</option>`).join('')}</select></div>`};
+  const total=lg.length+lc.length;
+  const cab=op.of?`<p>Nubank pelo Open Finance${op.desde?` desde ${esc(diaCurto(parseD(op.desde)))}`:''}: ${total?`${lg.length} saída(s)${lc.length?` e ${lc.length} movimento(s) da caixinha`:''} para conferir.`:'nada novo para importar.'}${total&&lg.some(g=>!g.on)?` ${lg.filter(g=>g.on).length+lc.filter(c=>c.on).length} vêm marcadas.`:''}${jaN?` ${jaN} já estava(m) no Leve.`:''}${deixN?` ${deixN} você deixou de fora antes.`:''}${fora?` Ficaram de fora: ${fora}.`:''}${op.atualizado?` O banco mandou dados pela última vez ${esc(op.atualizado)}.`:''}</p>`
+    :`<p>Extrato da conta: ${gastos.length} saída(s)${caixa.length?` e ${caixa.length} movimento(s) da caixinha`:''}.${fora?` Ficaram de fora: ${fora}.`:''} Desmarcados: já lançados e idas e voltas. Saída logo depois de um resgate da caixinha entra como paga com a caixinha.</p>`;
+  box.innerHTML=cab+(lg.length?iaLinha:'')+
+    (conta.length?`<h3 class="imp-h">Saídas da conta</h3>`+conta.map(linha).join(''):'')+
+    (cred.length?`<h3 class="imp-h">Crédito</h3>`+cred.map(linha).join(''):'')+
+    (lc.length?`<h3 class="imp-h">Caixinha</h3>`+lc.map((c,i)=>`<div class="imp" style="grid-template-columns:auto minmax(0,1fr)"><input type="checkbox" id="ic-${i}" ${c.on?'checked':''} aria-label="Importar movimento da caixinha"><label for="ic-${i}" style="min-width:0"><b>${c.tipo==='resgate'?'Resgate da caixinha':'Guardado na caixinha'}</b><br><span style="color:var(--muted)">${esc(diaCurto(parseD(c.data)))} · ${money(c.valor)}${c.nota?' · '+esc(c.nota):''}</span></label></div>`).join(''):'')+
+    (total?`<button class="primary" id="imp-ok" style="margin-top:10px">Importar selecionados</button>`:'');
+  lg.forEach((p,i)=>{$('#ix-'+i).onchange=e=>p.on=e.target.checked;$('#ix-c-'+i).onchange=e=>{p.cat=e.target.value;p.manual=true}});
+  lc.forEach((c,i)=>{$('#ic-'+i).onchange=e=>c.on=e.target.checked});
+  const nota=op.of?'Pelo Open Finance':'Pelo extrato';
+  const ok=$('#imp-ok');if(ok)ok.onclick=async()=>{const sg=lg.filter(p=>p.on),sc=lc.filter(c=>c.on);ok.disabled=true;
     try{const now=Date.now();
       await bulkUpsert('gastos',sg.map((p,i)=>toRowG(p.id,{data:p.data,desc:p.desc,valor:p.valor,cat:p.cat,fonte:p.fonte||'conta',criado:now+i})));
-      await bulkUpsert('caixinha',sc.map((c,i)=>toRowM(c.id,{data:c.data,valor:c.tipo==='resgate'?-c.valor:c.valor,tipo:c.tipo,mes:planMonth(parseD(c.data)),nota:'Pelo extrato',criado:now+i})));
-      await reload();box.hidden=true;toast(`${sg.length} saída(s)${sc.length?` e ${sc.length} movimento(s) da caixinha`:''} importado(s)`)}
+      await bulkUpsert('caixinha',sc.map((c,i)=>toRowM(c.id,{data:c.data,valor:c.tipo==='resgate'?-c.valor:c.valor,tipo:c.tipo,mes:planMonth(parseD(c.data)),nota,criado:now+i})));
+      if(op.of)ofDeixar([...lg.filter(p=>!p.on),...lc.filter(c=>!c.on)].map(x=>x.id));
+      await reload();box.hidden=true;if(op.of)ofContar();toast(`${sg.length} saída(s)${sc.length?` e ${sc.length} movimento(s) da caixinha`:''} importado(s)`);
+      if(op.of&&sg.some(p=>p.fonte==='conta'||p.fonte==='cartao'))avisarTelegram()}
     catch(err){console.error(err);ok.disabled=false;toast('Não deu para importar. Tente de novo.')}};
-  categoriasIA(gastos,i=>'ix-c-'+i);
+  categoriasIA(lg,i=>'ix-c-'+i);
 }
 $('#csv').onchange=async e=>{
   const file=e.target.files[0];if(!file)return;const text=await file.text();e.target.value='';
@@ -1031,7 +1057,7 @@ function mostrarTela(i){
   $$('.screen').forEach(s=>{const on=+s.dataset.tab===i;s.hidden=!on;s.classList.remove('enter');if(on){s.style.setProperty('--dir',dir);void s.offsetWidth;s.classList.add('enter')}});
   const aba=ABA_DO[i]??i;$$('.tab').forEach(t=>t.classList.toggle('on',+t.dataset.go===aba));moveBlob();
   $$('.subnav button').forEach(b=>{const on=+b.dataset.go===i;b.classList.toggle('on',on);b.setAttribute('aria-current',on?'page':'false')});
-  if(i===1&&S.config)renderMes();if(i===2&&S.config)renderGastos();if(i===4&&S.config)renderCaixa();if((i===3||i===6)&&S.config&&!ajDirty)renderAjustes();if(i===3){drawAtalho();drawCanais()}else{$('#at-box').hidden=true;$('#at-box').innerHTML='';fechaCanais()}if(i===5&&S.config)renderResumo();
+  if(i===1&&S.config)renderMes();if(i===2&&S.config)renderGastos();if(i===4&&S.config)renderCaixa();if((i===3||i===6)&&S.config&&!ajDirty)renderAjustes();if(i===3){drawAtalho();drawCanais();drawOF()}else{$('#at-box').hidden=true;$('#at-box').innerHTML='';fechaCanais()}if(i===5&&S.config)renderResumo();
   drawHead();window.scrollTo({top:0,behavior:reduce?'auto':'smooth'});
 }
 // Mudou bastante a largura da janela (computador): redesenha os gráficos da tela aberta
@@ -1412,6 +1438,56 @@ $('#at-btn').onclick=async()=>{const b=$('#at-btn');b.disabled=true;
 $('#at-del').onclick=async()=>{const b=$('#at-del');if(!atArm){atArm=true;b.querySelector('span').textContent='Toque de novo para desativar';b.classList.add('armed');return}
   const {error}=await sb.from('atalhos').delete().eq('user_id',S.uid);if(error){toast('Não deu para desativar agora.');return}
   $('#at-box').hidden=true;$('#at-box').innerHTML='';await drawAtalho();toast('Chave desativada. Os atalhos pararam de funcionar.')};
+
+/* ---------- Nubank pelo Open Finance (função pluggy) ----------
+   Só aparece para quem tem o acesso pessoal do Meu Pluggy configurado no Supabase (OPENFINANCE.md). A função só lê;
+   o app mostra a mesma lista de conferir da importação do extrato e grava o que a pessoa marcar. Ao abrir o app,
+   olha em segundo plano (no máximo a cada 3 h por aparelho) e mostra na linha de Ajustes quantas saídas novas há. */
+const OF={pronto:null,tentou:0,ult:null,puxando:false},OF_KEY='leve-of-v1';
+async function ofStatus(){if(!S.uid||!sb)return false;if(OF.pronto!==null)return OF.pronto;
+  if(Date.now()-OF.tentou<10*6e4)return false;OF.tentou=Date.now();
+  try{const {data,error}=await sb.functions.invoke('pluggy',{body:{acao:'status'}});if(error)throw error;OF.pronto=!!(data&&data.pronto)}
+  catch(e){return false}   // função ainda não publicada ou sem internet: tenta de novo daqui a 10 min
+  return OF.pronto}
+// resposta da função → listas da revisão (descrição como no extrato, categoria por palpite, fixos do crédito de fora)
+function ofPreparar(data){
+  const keys=((S.config&&S.config.fixos)||[]).map(f=>(f.chave||'').toLowerCase().trim()).filter(Boolean);
+  const lin=(data.conta||[]).map((o,n)=>{const base=nomeBonito(o.nome)||nomeBonito(o.desc).slice(0,80)||'Saída';
+    const x=o.metodo==='pix'?{desc:/^pix\b/i.test(base)?base:'Pix · '+base,cat:o.pessoa?'outros':guessCat(base),pessoa:!!o.pessoa}
+      :o.metodo==='boleto'?{desc:/^boleto\b/i.test(base)?base:'Boleto · '+base,cat:guessCat(base)}:{desc:base,cat:guessCat(base+' '+(o.desc||''))};
+    return{n,d:o.d,v:+o.v,t:String(o.desc||''),id:String(o.id),quem:String(o.nome||'').toLowerCase().replace(/\s+/g,' ').trim(),x,tipo:o.tipo||null,pendente:!!o.pendente}});
+  let pulados=0;const cartao=[];
+  (data.cartao||[]).forEach(o=>{const t=(String(o.desc||'')+' '+String(o.nome||'')).toLowerCase();
+    if(o.ignorar==='entrada')return;if(o.ignorar||keys.some(k=>t.includes(k))){pulados++;return}
+    cartao.push({id:String(o.id),data:o.d,desc:(nomeBonito(o.nome)||nomeBonito(o.desc)||'Compra no crédito').slice(0,80),valor:+o.v,cat:guessCat(t),pendente:!!o.pendente})});
+  return{lin,cartao,pulados}}
+// o que a pessoa viu e deixou desmarcado não volta na próxima vez (fica neste aparelho; sai junto com a conta)
+function ofDeixados(){try{const j=JSON.parse(localStorage.getItem(OF_KEY)||'null');return new Set(j&&j.uid===S.uid&&Array.isArray(j.deixados)?j.deixados:[])}catch(e){return new Set()}}
+function ofDeixar(ids){try{const j=JSON.parse(localStorage.getItem(OF_KEY)||'null')||{};if(j.uid!==S.uid)return;
+  j.deixados=[...new Set([...(j.deixados||[]),...ids])].slice(-500);localStorage.setItem(OF_KEY,JSON.stringify(j))}catch(e){}}
+// quantas saídas ainda não estão no Leve (nem parecem já lançadas)
+function ofNovos(p){const deix=ofDeixados(),tem=(id,d,v,fontes)=>S.gastos.some(g=>g.id===id||g.id===id+'-cx')||S.gastos.some(g=>g.data===d&&Math.abs(+g.valor-v)<0.005&&fontes.includes(g.fonte));
+  return p.lin.filter(l=>l.v<0&&!['fatura','proprio','deposito'].includes(l.tipo)&&!deix.has(l.id)&&!tem(l.id,l.d,-l.v,['conta','caixinha'])).length+
+    p.cartao.filter(c=>!deix.has(c.id)&&!tem(c.id,c.data,c.valor,['cartao'])).length}
+function ofEst(){const e=$('#of-est');if(!e)return;const n=OF.ult&&S.config?ofNovos(ofPreparar(OF.ult)):0;
+  e.textContent=n?`${n} nova${n>1?'s':''}`:'Conectado';e.classList.toggle('off',false)}
+const ofContar=()=>ofEst();
+const ofQuando=cs=>{const t=(cs||[]).map(c=>c.atualizado).filter(Boolean).sort().pop();if(!t)return'';const d=new Date(t);return isNaN(d)?'':`${diaCurto(d)}, ${pad(d.getHours())}:${pad(d.getMinutes())}`};
+async function ofPuxar(manual){if(OF.puxando||!S.uid)return;OF.puxando=true;const sm=$('#of-sub'),antes=sm&&sm.textContent;if(manual&&sm)sm.textContent='Buscando no Nubank…';
+  try{const {data,error}=await sb.functions.invoke('pluggy',{body:{acao:'puxar',dias:35}});
+    if(error){let m='';try{m=(await error.context.json()).erro||''}catch(e){}throw new Error(m)}
+    OF.ult=data;try{const j=JSON.parse(localStorage.getItem(OF_KEY)||'null');localStorage.setItem(OF_KEY,JSON.stringify({uid:S.uid,em:Date.now(),deixados:j&&j.uid===S.uid?j.deixados||[]:[]}))}catch(e){}
+    const p=ofPreparar(data);
+    if(manual)revisarImport(p.lin,p.cartao,{of:true,pulados:p.pulados,desde:data.desde,atualizado:ofQuando(data.contas)});
+    else{const n=ofNovos(p);if(n)toast(`${n} saída${n>1?'s':''} nova${n>1?'s':''} do Nubank. Confira em Ajustes.`)}
+    ofEst()}
+  catch(err){console.error(err);if(manual)toast(err.message||'Não deu para falar com o Nubank agora. Tente de novo.')}
+  finally{OF.puxando=false;if(sm)sm.textContent=antes}}
+async function drawOF(){const r=$('#of-grp');if(!r)return;const ok=await ofStatus();r.hidden=!ok;if(ok)ofEst()}
+// ao abrir: se estiver ligado e a última olhada neste aparelho tiver mais de 3 h, olha por trás
+async function ofChecar(){if(!S.uid||!S.config)return;let ult=null;try{ult=JSON.parse(localStorage.getItem(OF_KEY)||'null')}catch(e){}
+  if(ult&&ult.uid===S.uid&&Date.now()-ult.em<3*36e5)return;if(!(await ofStatus()))return;$('#of-grp').hidden=false;ofPuxar(false)}
+$('#of-grp').onclick=()=>ofPuxar(true);
 
 /* ---------- conversar pelo Telegram ou WhatsApp ----------
    O Leve responde por mensagem (funções telegram e whatsapp no Supabase). Para ligar uma conversa à conta, o app

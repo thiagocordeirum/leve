@@ -18,11 +18,11 @@ fonts/ icons/         Inter 400/500/600 (woff2, @fontsource/inter 5.1.0) e Hanke
 manifest.webmanifest  PWA
 design/               kit portátil do sistema de design Leve (leve.css com prefixo lv-, fontes, DESIGN.md, exemplo.html) para reaproveitar em outros apps; o app não usa estes arquivos
 vercel.json           cabeçalhos de segurança (CSP etc.)
-testes/                paridade.mjs (orcamento.ts × app.js), telegram.mjs e whatsapp.mjs (funções com Telegram/Meta, banco e Gemini de mentira)
+testes/                paridade.mjs (orcamento.ts × app.js), telegram.mjs e whatsapp.mjs (funções com Telegram/Meta, banco e Gemini de mentira), pluggy.mjs (Open Finance com Pluggy de mentira)
 supabase/schema.sql   tabelas, checks e RLS (idempotente)
 supabase/functions/   Edge Functions (Deno) — não vão pela Vercel. Publicar pelo terminal (CLI já logada nesta máquina):
                         npx supabase functions deploy <nome> --remote=SEU-PROJETO --use-api --yes
-                        (atalho, telegram, whatsapp e ler-gasto com --no-verify-jwt; ia com Verify JWT ligado). Não colar no painel: o editor estraga caracteres
+                        (atalho, telegram, whatsapp e ler-gasto com --no-verify-jwt; ia e pluggy com Verify JWT ligado). Não colar no painel: o editor estraga caracteres
   _shared/              http.ts (CORS, respostas), gemini.ts (pedido com troca de modelo; anexo de foto, áudio ou PDF), regras.ts (categorias, textos para a IA, limpeza),
                         banco.ts (REST com a chave de serviço, formatos), orcamento.ts (CÓPIA das regras do orçamento do app.js, para o servidor),
                         imagem.ts (lancarImagem: foto/PDF → gastos, usada pelo atalho e pela conversa), conversa.ts (núcleo da conversa por mensagem),
@@ -31,6 +31,7 @@ supabase/functions/   Edge Functions (Deno) — não vão pela Vercel. Publicar 
   atalho/               atalhos do iPhone, sem login, com a chave do atalho e a chave de serviço
   telegram/             Leve no Telegram (bot, webhook), sem login, com o segredo do webhook e a chave de serviço — EM USO
   whatsapp/             Leve no WhatsApp (webhook da API oficial da Meta) — pronta, sem uso (a Meta exige Facebook ativo)
+  pluggy/               Nubank pelo Open Finance (acesso pessoal do Meu Pluggy), app logado, só lê — EM TESTE (OPENFINANCE.md)
   ler-gasto/            antiga; só encaminha para ia/atalho durante a troca do endereço nos atalhos — apagar depois
 ```
 
@@ -108,6 +109,7 @@ supabase/functions/   Edge Functions (Deno) — não vão pela Vercel. Publicar 
   - Alerta na hora: depois de lançar pelo bot (vai junto na resposta, só o complemento `curto`), pelo atalho (`alertarSePreciso`) e pelo app (`avisarTelegram` em `app.js`: `invoke('telegram',{acao:'alerta'})` 4 s depois do último gasto que conta no limite).
   - Preferências em `telegram.avisos` (`{noite:false,…}`; ausente = ligado), mudadas pelo `/avisos` do bot (botões, `callback_query`); o app não grava essa coluna.
 - **Resgate seguido de gasto** (`parearResgates` na função; bloco equivalente em `importarExtrato`): um gasto da conta feito depois de um resgate da caixinha, no mesmo dia, foi pago com a caixinha → `fonte:'caixinha'` (fora do limite) e o resgate entra na caixinha. Cada resgate cobre gastos até o valor dele; gasto maior é dividido (parte caixinha + resto conta); sobra de resgate fica na conta. No print do atalho a ordem vem da hora lida pela IA; no CSV (sem hora), vale o gasto mais perto do resgate no arquivo. Resgate e gasto já existentes (mesma data e valor) não se repetem.
+- **Nubank pelo Open Finance** (passo a passo em `OPENFINANCE.md`; função `pluggy`, `ofPuxar`/`ofPreparar`/`ofChecar` em `app.js`): a função confere o login e se o e-mail está em `PLUGGY_EMAIL`, pega a chave na Pluggy (`POST /auth`, cabeçalho `X-API-KEY`) e lê contas e transações dos itens de `PLUGGY_ITENS` (35 dias, `GET /v2/transactions` com cursor; `GET /transactions` por páginas como reserva). Devolve linhas já classificadas (`linhaConta`: `tipo` resgate/deposito/fatura/proprio; `linhaCartao`: `ignorar` entrada/tarifa/parcela) e **não grava nada**. O app monta a mesma lista de conferir do extrato (`revisarImport`, que também serve o CSV do extrato), com ids `of-<id>`, sem mostrar o já importado nem o que a pessoa deixou desmarcado antes (`leve-of-v1` em `localStorage`, por aparelho, apagado ao sair). A linha em Ajustes → Conexões (`#of-grp`) só aparece com a função pronta; ao abrir, o app olha por trás no máximo a cada 3 h e avisa quantas saídas novas há. Segredos: `PLUGGY_CLIENT_ID`, `PLUGGY_CLIENT_SECRET`, `PLUGGY_ITENS`, `PLUGGY_EMAIL`. A chamada sai da função, então o CSP do app não muda.
 - Importação do extrato da conta (CSV do Nubank `Data,Valor,Identificador,Descrição`, `importarExtrato`): saídas viram gastos `fonte:'conta'` com id `ext-<Identificador>` (reimportar não duplica) e categoria por palpite (`lerExtrato`/`guessCat`; Pix para pessoa = Outros). "Resgate RDB"/"Aplicação RDB" viram movimentos da caixinha. Entradas e pagamento de fatura ficam de fora. Vem desmarcado: o já importado, o que parece já lançado (mesma data e valor) e ida e volta com a mesma pessoa em até 3 dias.
 
 ## Convenções de UI
