@@ -1565,16 +1565,16 @@ function ofEst(){const e=$('#of-est');if(!e)return;const n=OF.ult&&S.config?ofNo
   e.textContent=n?`${n} nova${n>1?'s':''}`:'Conectado';e.classList.toggle('off',false)}
 const ofContar=()=>ofEst();
 const ofQuando=cs=>{const t=(cs||[]).map(c=>c.atualizado).filter(Boolean).sort().pop();if(!t)return'';const d=new Date(t);return isNaN(d)?'':`${diaCurto(d)}, ${pad(d.getHours())}:${pad(d.getMinutes())}`};
-async function ofPuxar(manual){if(OF.puxando||!S.uid)return;OF.puxando=true;const sm=$('#of-sub'),antes=sm&&sm.textContent;if(manual&&sm)sm.textContent='Buscando no Nubank…';
+async function ofPuxar(manual){if(!S.uid)return;if(OF.puxando){if(manual){OF.abrir=true;const sm=$('#of-sub');if(sm)sm.textContent='Buscando no Nubank…'}return}OF.puxando=true;OF.abrir=false;const sm=$('#of-sub'),antes=sm&&sm.textContent;if(manual&&sm)sm.textContent='Buscando no Nubank…';
   try{const {data,error}=await sb.functions.invoke('pluggy',{body:{acao:'puxar',dias:35}});
     if(error){let m='';try{m=(await error.context.json()).erro||''}catch(e){}throw new Error(m)}
     OF.ult=data;try{const j=JSON.parse(localStorage.getItem(OF_KEY)||'null');localStorage.setItem(OF_KEY,JSON.stringify({uid:S.uid,em:Date.now(),deixados:j&&j.uid===S.uid?j.deixados||[]:[]}))}catch(e){}
     const p=ofPreparar(data);
-    if(manual)revisarImport(p.lin,p.cartao,{of:true,pulados:p.pulados,desde:data.desde,atualizado:ofQuando(data.contas)});
+    if(manual||OF.abrir)revisarImport(p.lin,p.cartao,{of:true,pulados:p.pulados,desde:data.desde,atualizado:ofQuando(data.contas)});
     else{const n=ofNovos(p);if(n)toast(`${n} saída${n>1?'s':''} nova${n>1?'s':''} do Nubank. Confira em Ajustes.`)}
     ofEst()}
-  catch(err){console.error(err);if(manual)toast(err.message||'Não deu para falar com o Nubank agora. Tente de novo.')}
-  finally{OF.puxando=false;if(sm)sm.textContent=antes}}
+  catch(err){console.error(err);if(manual||OF.abrir)toast(err.message||'Não deu para falar com o Nubank agora. Tente de novo.')}
+  finally{OF.puxando=false;OF.abrir=false;if(sm)sm.textContent=manual?antes:'Puxar saídas da conta e do crédito'}}
 async function drawOF(){const r=$('#of-grp');if(!r)return;const ok=await ofStatus();r.hidden=!ok;if(ok)ofEst()}
 // ao abrir: se estiver ligado e a última olhada neste aparelho tiver mais de 3 h, olha por trás
 async function ofChecar(){if(!S.uid||!S.config)return;let ult=null;try{ult=JSON.parse(localStorage.getItem(OF_KEY)||'null')}catch(e){}
