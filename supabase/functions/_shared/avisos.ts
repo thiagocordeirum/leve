@@ -3,8 +3,8 @@
 // avisos_enviados guarda a chave (ex.: "noite:2026-11-13") e a primeira inserção ganha.
 // Quem dispara: o pg_cron do banco chama a função telegram a cada hora ({acao:"avisos"}); o alerta também sai
 // logo depois de um gasto lançado pelo bot, pelo atalho ou pelo app.
-import { reais, rest } from "./banco.ts";
-import { addDays, addMonths, ymd } from "./orcamento.ts";
+import { reais, rest, NOME_CAT } from "./banco.ts";
+import { addDays, addMonths, ymd, FORA } from "./orcamento.ts";
 import { orcamento } from "./orcamento.ts";
 import { carregar, neg, dm, DIAS, DIA3, nomeMes } from "./conversa.ts";
 import { enviar, temTelegram } from "./tgapi.ts";
@@ -13,7 +13,7 @@ export const TIPOS = [
   { k: "noite", nome: "Resumo da noite", quando: "todo dia às 21h" },
   { k: "semana", nome: "Semana nova", quando: "no primeiro dia da semana, às 8h" },
   { k: "mes", nome: "Dia do salário", quando: "no começo do mês do plano, às 9h" },
-  { k: "alerta", nome: "Alerta de limite", quando: "quando a semana passa de 80% ou do limite" },
+  { k: "alerta", nome: "Alerta de limite", quando: "quando a semana ou uma categoria passa de 80% ou do limite" },
 ];
 export const ligado = (prefs, k) => !(prefs && typeof prefs === "object" && prefs[k] === false);
 const HORA = { noite: 21, semana: 8, mes: 9 };
@@ -97,6 +97,38 @@ export function textoMes(e) {
 // resposta do bot depois de um lançamento, que já diz quanto sobrou.
 export async function alertaTexto(uid, e) {
   if (!e) return null;
+  const a = await alertaSemana(uid, e), b = e.restoMes < -0.005 ? null : await alertaCategoria(uid, e);
+  if (!a || !b) return a || b;
+  return { texto: `${a.texto}\n\n${b.texto}`, curto: `${a.curto} ${b.curto}` };
+}
+
+// Limite por categoria (config.limCat = { comida: 800, … }, por mês do plano, só o que conta no limite):
+// 80% e 100%, uma vez cada por categoria e mês. Várias categorias de uma vez saem numa frase só.
+export function categoriasNoLimite(e) {
+  const lc = e.c.limCat && typeof e.c.limCat === "object" ? e.c.limCat : {};
+  const ini = ymd(e.per.ini), fim = ymd(e.per.fim);
+  return Object.entries(lc).filter(([k, v]) => NOME_CAT[k] && +v > 0).map(([k, v]) => {
+    const gasto = (e.gastos ?? []).filter((g) => g.cat === k && !FORA.includes(g.fonte) && g.data >= ini && g.data <= fim).reduce((s, g) => s + (+g.valor || 0), 0);
+    return { k, nome: NOME_CAT[k], lim: +v, gasto };
+  }).filter((x) => x.gasto >= 0.8 * x.lim - 0.005);
+}
+async function alertaCategoria(uid, e) {
+  const fr = [];
+  for (const x of categoriasNoLimite(e)) {
+    const cheio = x.gasto >= x.lim - 0.005;
+    if (cheio) { if (!(await marcar(uid, `c100:${e.m}:${x.k}`))) continue; await marcar(uid, `c80:${e.m}:${x.k}`); }
+    else if (!(await marcar(uid, `c80:${e.m}:${x.k}`))) continue;
+    fr.push(cheio
+      ? (x.gasto > x.lim + 0.005 ? `${neg(x.nome)} passou ${neg(reais(x.gasto - x.lim))} do limite de ${reais(x.lim)}` : `${neg(x.nome)} chegou ao limite de ${reais(x.lim)}`)
+      : `${neg(x.nome)} já usou ${reais(x.gasto)} de ${reais(x.lim)}`);
+  }
+  if (!fr.length) return null;
+  const lista = fr.length === 1 ? fr[0] : fr.slice(0, -1).join("; ") + " e " + fr[fr.length - 1];
+  const t = `Em ${nomeMes(e.m)}: ${lista}.`;
+  return { texto: t, curto: t };
+}
+
+async function alertaSemana(uid, e) {
   if (e.restoMes < -0.005) {
     if (!(await marcar(uid, `amês:${e.m}`))) return null;
     const ate = `O ideal é segurar até ${dm(e.prox)} (${DIAS[e.prox.getDay()]}), quando começa o mês seguinte.`;

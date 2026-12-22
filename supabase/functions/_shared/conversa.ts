@@ -72,6 +72,14 @@ export function fatos({ config, gastos, caixa }, hoje) {
   const ant = o.periodo(addMonths(m, -1));
   L.push(`Mês do plano anterior (${nomeMes(addMonths(m, -1))}): datas ${ymd(ant.ini)} a ${ymd(ant.fim)}. Semana passada: datas ${ymd(addDays(bl.ini, -7))} a ${ymd(addDays(bl.ini, -1))}.`);
   L.push(`Gastou hoje: ${reais(o.gastoEntre(hj, hj))}. Gastou ontem: ${reais(o.gastoEntre(addDays(hj, -1), addDays(hj, -1)))}.`);
+  const lc = c.limCat && typeof c.limCat === "object" ? Object.entries(c.limCat).filter(([k, v]) => NOME_CAT[k] && +v > 0) : [];
+  if (lc.length) {
+    const ka = ymd(per.ini), kb = ymd(per.fim);
+    L.push("Limites por categoria em " + nomeMes(m) + ": " + lc.map(([k, v]) => {
+      const g = gastos.filter((x) => x.cat === k && o.conta(x) && x.data >= ka && x.data <= kb).reduce((s2, x) => s2 + x.valor, 0);
+      return `${NOME_CAT[k]} ${reais(g)} de ${reais(+v)} (${g > +v ? `passou ${reais(g - +v)}` : `resta ${reais(+v - g)}`})`;
+    }).join("; ") + ".");
+  }
   if (c.vr > 0) { f.vr = c.vr - o.benMes(o.mesBen, "vr"); L.push(`VR (vale-refeição): resta ${reais(f.vr)} de ${reais(c.vr)}.`); }
   if (c.mob > 0) { f.mob = c.mob - o.benMes(o.mesBen, "mob"); L.push(`Mobilidade (vale-transporte): resta ${reais(f.mob)} de ${reais(c.mob)}.`); }
   const cx = caixa.reduce((s, x) => s + (+x.valor || 0), 0);

@@ -122,7 +122,9 @@ function cacheGravar(){clearTimeout(tCache);tCache=setTimeout(()=>{if(!S.uid||!S
 function cacheApagar(){clearTimeout(tCache);try{localStorage.removeItem(CACHE_KEY)}catch(e){}}
 function normalize(c){c=JSON.parse(JSON.stringify(c||{}));c.fixos=Array.isArray(c.fixos)?c.fixos:[];c.ajustes=c.ajustes&&typeof c.ajustes==='object'?c.ajustes:{};delete c.guardados;
   ['salario','meta','vr','mob','objetivo','cdi','pctCdi'].forEach(k=>{if(k in c||['salario','meta','vr','mob'].includes(k))c[k]=+c[k]||0});
-  c.nome=String(c.nome||'').slice(0,40);c.inicio=isMonth(c.inicio)?c.inicio:ym(new Date());return c}
+  c.nome=String(c.nome||'').slice(0,40);c.inicio=isMonth(c.inicio)?c.inicio:ym(new Date());
+  {const lc={};if(c.limCat&&typeof c.limCat==='object')CAT_KEYS.forEach(k=>{const v=round2(c.limCat[k]);if(v>0)lc[k]=v});if(Object.keys(lc).length)c.limCat=lc;else delete c.limCat}
+  return c}
 function saveConfig(cfg){S.config=normalize(cfg);render();
   const body=JSON.parse(JSON.stringify(S.config));
   return queue(()=>sb.from('perfis').upsert({user_id:S.uid,config:body,updated_at:new Date().toISOString()}))}
@@ -261,6 +263,9 @@ const conta=g=>!FORA.includes(g.fonte);
 const gastoEntre=(a,b)=>{const ka=ymd(a),kb=ymd(b);return S.gastos.filter(g=>conta(g)&&g.data>=ka&&g.data<=kb).reduce((s,g)=>s+(+g.valor||0),0)};
 const gastoDia=(d)=>{const k=ymd(d);return S.gastos.filter(g=>conta(g)&&g.data===k).reduce((s,g)=>s+(+g.valor||0),0)};
 const gastoMes=m=>{const p=periodo(m);return gastoEntre(p.ini,p.fim)};
+// limite por categoria (config.limCat): o que conta no limite, no mês do plano
+const gastoCat=(m,k)=>{const p=periodo(m),a=ymd(p.ini),b=ymd(p.fim);return S.gastos.filter(g=>conta(g)&&g.cat===k&&g.data>=a&&g.data<=b).reduce((s,g)=>s+(+g.valor||0),0)};
+const limCats=()=>CAT_KEYS.filter(k=>S.config&&S.config.limCat&&S.config.limCat[k]>0).map(k=>({k,lim:S.config.limCat[k]}));
 // VR e mobilidade: com o salário no último dia útil renovam junto com ele; senão, no dia 1
 const benMes=(m,f)=>S.gastos.filter(g=>g.fonte===f&&(usaPagto()?mesDoDia(parseD(g.data)):String(g.data).slice(0,7))===m).reduce((s,g)=>s+(+g.valor||0),0);
 const somaMov=ate=>S.caixa.filter(m=>!ate||m.data<=ate).reduce((s,m)=>s+(+m.valor||0),0);
@@ -383,7 +388,7 @@ function render(){
   const c=S.config;
   $('#avatar-l').textContent=(c.nome||'L').trim().charAt(0).toUpperCase()||'L';
   if(mesSel===null)mesSel=c.inicio>mesDoDia(now)?c.inicio:mesDoDia(now);
-  renderHome(now);riscar();renderHomeResumo();renderMes();renderGastos();renderCaixa();if((tab!==3&&tab!==6)||!ajDirty)renderAjustes();if(tab===5)renderResumo();drawHead();
+  renderHome(now);riscar();renderOlho(now);renderHomeResumo();renderMes();renderGastos();renderCaixa();if((tab!==3&&tab!==6)||!ajDirty)renderAjustes();if(tab===5)renderResumo();drawHead();
   cacheGravar();
 }
 // cabeçalho: linha pequena + título de cada tela (no Início, saudação e uma frase sobre a semana)
@@ -472,6 +477,79 @@ function renderHome(now){
   const rec=[...S.gastos].sort(sortG).slice(0,matchMedia('(min-width:960px)').matches?10:5);  // no computador cabe mais
   $('#recent').innerHTML=rec.length?rec.map((g,i)=>itemHTML(g,i)).join(''):`<div class="empty"><strong>Nenhuma saída ainda</strong>Toque em "Nova saída" para registrar a primeira. Saídas no vale-refeição e na mobilidade aparecem aqui, mas não contam no seu limite.</div>`;
 }
+/* ---------- De olho ----------
+   Como um assistente que acompanha as saídas e avisa antes de virar problema: saída registrada duas vezes
+   (à mão e pelo banco, duas seguidas, ou o banco cobrando duas vezes), cobrança que se repete todo mês sem estar
+   nos fixos, e categoria perto do limite. Só aparece quando há algo; no máximo 3 de cada vez, cada um com uma ação.
+   O que a pessoa dispensa fica neste aparelho (leve-olho-v1) e não volta. Nada muda sozinho. */
+const OLHO_KEY='leve-olho-v1';let olhoItens=[];
+const chaveTxt=t=>String(t||'').normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().replace(/[^a-z0-9 ]+/g,' ').replace(/\s+/g,' ').trim();
+const origemG=g=>/^(of|ext|csv)-/.test(String(g.id))?'banco':'mao';
+function olhoDispensados(){try{const j=JSON.parse(localStorage.getItem(OLHO_KEY)||'null');return new Set(j&&j.uid===S.uid&&Array.isArray(j.ok)?j.ok:[])}catch(e){return new Set()}}
+function olhoDispensar(k){const ok=[...olhoDispensados(),k].slice(-300);try{localStorage.setItem(OLHO_KEY,JSON.stringify({uid:S.uid,ok}))}catch(e){}}
+function olhoRepetidas(hoje){
+  const desde=ymd(addDays(hoje,-21)),l=S.gastos.filter(g=>g.data>=desde&&+g.valor>=1&&!BEN.includes(g.fonte)).sort((a,b)=>a.data.localeCompare(b.data)),out=[],usados=new Set();
+  for(let i=0;i<l.length;i++)for(let j=i+1;j<l.length;j++){const a=l[i],b=l[j];
+    if((parseD(b.data)-parseD(a.data))/864e5>1)break;
+    if(Math.abs(a.valor-b.valor)>0.005||usados.has(a.id)||usados.has(b.id))continue;
+    const oa=origemG(a),ob=origemG(b),mesmo=chaveTxt(rNome(a).k)===chaveTxt(rNome(b).k);let tipo=null;
+    if(oa!==ob)tipo='lancada';
+    else if(a.data===b.data&&mesmo&&oa==='banco'&&String(a.id).replace(/-cx$/,'')!==String(b.id).replace(/-cx$/,''))tipo='cobranca';
+    else if(a.data===b.data&&mesmo&&oa==='mao'&&Math.abs((a.criado||0)-(b.criado||0))<3*6e4)tipo='duplo';
+    if(tipo){out.push({tipo,a,b});usados.add(a.id);usados.add(b.id)}}
+  return out}
+// mesmo nome, valor parecido, de mês em mês (25 a 35 dias entre uma e outra), ainda ativa e fora dos fixos
+function olhoRecorrentes(hoje){
+  const desde=ymd(addDays(hoje,-100)),recente=ymd(addDays(hoje,-40)),grupos={},fx=S.config.fixos.map(f=>[chaveTxt(f.chave),chaveTxt(f.nome)]);
+  S.gastos.forEach(g=>{if(g.data<desde||g.fonte==='caixinha'||!(+g.valor>0))return;const r=rNome(g);if(r.k==='pix-pessoa')return;
+    const k=chaveTxt(r.k);if(k.length<3)return;(grupos[k]=grupos[k]||{k,n:r.n,l:[]}).l.push(g)});
+  return Object.values(grupos).filter(x=>{const l=x.l.sort((a,b)=>a.data.localeCompare(b.data)),u=l[l.length-1];
+    if(l.length<2||u.data<recente)return false;
+    for(let i=1;i<l.length;i++){const d=(parseD(l[i].data)-parseD(l[i-1].data))/864e5;if(d<25||d>35)return false}
+    if(l.some(g=>Math.abs(g.valor-u.valor)>u.valor*0.15+0.005))return false;
+    return!fx.some(([c,n])=>(c&&x.k.includes(c))||(n&&(x.k.includes(n)||n.includes(x.k))))}).map(x=>({tipo:'mensal',x,u:x.l[x.l.length-1]}))}
+function olhoCategorias(m){if(m<S.config.inicio)return[];
+  return limCats().map(x=>({tipo:'cat',x,m,g:gastoCat(m,x.k)})).filter(o=>o.g>=o.x.lim*0.8-0.005)}
+const listaE=a=>a.length<2?a.join(''):a.slice(0,-1).join(', ')+' e '+a[a.length-1];
+function renderOlho(now){const box=$('#olho');if(!box)return;const c=S.config;
+  if(!c||!(c.salario>0)||!S.loaded){box.hidden=true;return}
+  const hoje=dia0(now),m=mesDoDia(now),fora=olhoDispensados(),itens=[];
+  olhoRepetidas(hoje).forEach(o=>{o.key='dup:'+[o.a.id,o.b.id].sort().join('|');o.peso=3;itens.push(o)});
+  olhoCategorias(m).forEach(o=>{const cheio=o.g>=o.x.lim-0.005;o.key=`cat:${m}:${o.x.k}:${cheio?100:80}`;o.peso=cheio?2:0.5;itens.push(o)});
+  olhoRecorrentes(hoje).forEach(o=>{o.key='mensal:'+o.x.k;o.peso=1;itens.push(o)});
+  olhoItens=itens.filter(o=>!fora.has(o.key)).sort((a,b)=>b.peso-a.peso).slice(0,3);
+  if(!olhoItens.length){box.hidden=true;box.innerHTML='';return}
+  const nome=g=>esc(g.desc||catOf(g.cat).n),dia=g=>esc(diaCurto(parseD(g.data)));
+  const ICO={dup:'<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',mensal:ICON.assinatura,cat:'<circle cx="12" cy="12" r="8"/><path d="M12 8v4l2.5 2.5"/>'};
+  const html=o=>{let ico,cor,t,b1,b2;
+    if(o.tipo==='lancada'||o.tipo==='cobranca'||o.tipo==='duplo'){ico=ICO.dup;cor='var(--laranja)';
+      const mao=origemG(o.a)==='mao'?o.a:o.b;
+      if(o.tipo==='lancada'){t=`<b>${nome(mao)}</b> (${money(o.a.valor)}, ${dia(mao)}) foi lançada à mão e também veio do banco. Pode ser a mesma saída contada duas vezes.`;b1='Ficar com uma';b2='São duas'}
+      else if(o.tipo==='cobranca'){t=`<b>${nome(o.b)}</b> cobrou ${money(o.a.valor)} duas vezes em ${dia(o.a)}. Se foi engano, vale falar com o banco ou a loja.`;b1='Apagar uma';b2='Está certo'}
+      else{t=`<b>${nome(o.b)}</b> (${money(o.a.valor)}) foi registrada duas vezes seguidas.`;b1='Apagar uma';b2='São duas'}}
+    else if(o.tipo==='cat'){ico=ICO.cat;cor='var(--roxo)';const n=esc(catOf(o.x.k).n),passou=o.g>o.x.lim+0.005;
+      t=passou?`<b>${n}</b> passou ${money(o.g-o.x.lim)} do limite de ${money(o.x.lim)} em ${esc(mesCurto(o.m))}.`
+        :o.g>=o.x.lim-0.005?`<b>${n}</b> chegou ao limite de ${money(o.x.lim)} em ${esc(mesCurto(o.m))}.`
+        :`<b>${n}</b> já usou ${money(o.g)} de ${money(o.x.lim)} em ${esc(mesCurto(o.m))}. Restam ${money(o.x.lim-o.g)}.`;b1='Ver no plano';b2='Entendi'}
+    else{ico=ICO.mensal;cor='var(--cat-assinatura)';const ms=[...new Set(o.x.l.map(g=>mesCurto(String(g.data).slice(0,7))))];
+      t=`<b>${esc(o.x.n)}</b> saiu em ${esc(listaE(ms))}, uns ${money(o.u.valor)}. Parece uma conta de todo mês: como conta fixa, ela já entra no plano.`;b1='Virar conta fixa';b2='Não é fixa'}
+    return`<div class="olho-i"><span class="ico" style="--c:${cor}">${svg(ico,1.8)}</span><div><p>${t}</p><div class="olho-b"><button class="pill-btn" data-ol="sim" data-k="${esc(o.key)}">${b1}</button><button class="link muted" data-ol="nao" data-k="${esc(o.key)}">${b2}</button></div></div></div>`};
+  box.hidden=false;
+  box.innerHTML=`<div class="olho-h"><b>De olho</b><small>${olhoItens.length===1?'Uma coisa':olhoItens.length+' coisas'} que o Leve notou</small></div>`+olhoItens.map(html).join('');
+}
+$('#olho').addEventListener('click',e=>{const b=e.target.closest('[data-ol]');if(!b)return;const o=olhoItens.find(x=>x.key===b.dataset.k);if(!o)return;
+  if(b.dataset.ol==='nao'){olhoDispensar(o.key);renderOlho(new Date());toast(o.tipo==='cat'?'Certo. Aviso de novo se passar do limite.':'Certo, não aviso mais sobre isso.');return}
+  if(o.tipo==='cat'){if(o.g<o.x.lim-0.005)olhoDispensar(o.key);mesSel=o.m;switchTab(1);setTimeout(()=>{const h=$('#lcm-h');if(h)h.scrollIntoView({block:'start',behavior:reduce?'auto':'smooth'})},120);return}
+  if(o.tipo==='mensal'){const u=o.u,ini=addMonths(mesDoDia(new Date()),1);openFx(null);
+    $('#fx-nome').value=o.x.n;$('#fx-valor').value=round2(u.valor);setFxOnde(u.fonte==='cartao'?'cartao':'debito');$('#fx-ini').value=ini;$('#fx-chave').value=o.x.k.slice(0,40);
+    olhoDispensar(o.key);toast(`Confira e salve. A partir de ${mesCurto(ini)} ela entra no plano: não precisa mais lançar.`);return}
+  // saída repetida: fica a do banco (com o nome e a categoria que você deu); entre duas iguais, fica a primeira
+  const banco=origemG(o.a)==='banco'?o.a:o.b,mao=banco===o.a?o.b:o.a;
+  const fica=o.tipo==='lancada'?banco:(o.a.criado||0)<=(o.b.criado||0)?o.a:o.b,sai=fica===o.a?o.b:o.a,antes=Object.assign({},fica),saiu=Object.assign({},sai);
+  if(o.tipo==='lancada'&&(mao.desc!==banco.desc||mao.cat!==banco.cat))addGasto(Object.assign({},banco,{desc:mao.desc||banco.desc,cat:mao.cat}),banco.id);
+  delGasto(sai.id);
+  toast('Ficou uma só',()=>{addGasto(saiu,saiu.id);if(o.tipo==='lancada')addGasto(antes,antes.id);toast('Voltou como estava')})});
+
 const sortG=(a,b)=>String(b.data).localeCompare(String(a.data))||(b.criado||0)-(a.criado||0);
 function itemHTML(g,i){const c=catOf(g.cat);const d=parseD(g.data);
   return `<div class="item" style="--i:${i}" data-id="${esc(g.id)}" role="button" tabindex="0">
@@ -509,6 +587,11 @@ function renderMes(){
   const vals=months.map(x=>plano(x).livre),mx=Math.max(1,...vals);
   $('#future').innerHTML=months.map((x,i)=>`<button class="fb ${x===m?'sel':''}" data-m="${x}" style="--i:${i}" aria-label="${esc(mesLongo(x))}"><em class="num">${Math.round(vals[i])}</em><i style="height:${Math.max(4,vals[i]/mx*90)}px"></i><span>${esc(mes3(x))}</span></button>`).join('');
   $$('#future .fb').forEach(b=>b.onclick=()=>{mesSel=b.dataset.m;renderMes()});
+  {const lcs=limCats();$('#lcm-mudar').textContent=lcs.length?'Mudar':'Definir';
+   $('#lc-mes').innerHTML=lcs.length?lcs.map(x=>{const g=gastoCat(m,x.k),pc=Math.min(100,g/x.lim*100),n=catOf(x.k).n;
+     return `<div class="wk" title="${esc(n)}: ${esc(money(g))} de ${esc(money(x.lim))}"><span>${esc(n)}</span><span class="track" aria-hidden="true"><b class="${g>x.lim+0.005?'over':''}" data-w="${pc}"></b></span><span class="r num" aria-label="${esc(g>x.lim?'passou '+money(g-x.lim):'resta '+money(x.lim-g))}">${money(x.lim-g)}</span></div>`}).join('')
+     :'<div class="empty" style="padding:6px 4px">Quer um teto para Comida ou Rolê? Defina em Seu plano: o Leve avisa quando chegar a 80%.</div>';
+   requestAnimationFrame(()=>$$('#lc-mes [data-w]').forEach(b=>b.style.width=b.dataset.w+'%'))}
   const fx=p.fixos;
   $('#fixos-mes').innerHTML=(p.ajustado?`<div class="fixo"><span><b>Fatura deste mês</b><br><small>valor exato definido em Ajustes</small></span><b class="num">${money(p.cartao)}</b></div>`:'')+
     (fx.length?fx.filter(f=>!(p.ajustado&&f.onde!=='debito')).map(f=>`<div class="fixo"><span>${esc(f.nome)}<span class="chip">${f.onde==='debito'?'débito':'crédito'}</span><br><small>${f.fim?'até '+esc(mesCurto(f.fim)):'sem fim'}</small></span><b class="num">${money(f.valor)}</b></div>`).join(''):'')||'<div class="empty">Nenhum custo fixo neste mês.</div>';
@@ -811,6 +894,9 @@ function renderAjustes(){
   const per=f=>`${f.onde==='debito'?'Débito':'Crédito'} · ${mesCurto(f.inicio)}${f.fim?' até '+mesCurto(f.fim):', sem fim'}`;
   $('#fx-list').innerHTML=c.fixos.map((f,i)=>`<button class="row link-row${ativo(f)?'':' fora'}" data-fx="${i}"><span>${esc(f.nome||'Sem nome')}<small>${esc(per(f))}</small></span><b class="row-v num">${money(f.valor)}</b>${CHEV}</button>`).join('')
     +`<button class="row add-row" data-fx="novo"><span>${svg('<path d="M12 5v14M5 12h14"/>',2.4)}Adicionar custo fixo</span></button>`;
+  // limite por categoria
+  if(!$('#lc-list').children.length)$('#lc-list').innerHTML=CATS.map(x=>`<label class="row"><span>${esc(x.n)}</span><input class="moeda lc" data-cat="${x.k}" type="text" inputmode="decimal" placeholder="Sem limite" aria-label="Limite de ${esc(x.n)} por mês"></label>`).join('');
+  $$('#lc-list input').forEach(el=>{if(document.activeElement===el)return;const v=c.limCat&&c.limCat[el.dataset.cat];el.value=v>0?money(v):''});
   // faturas com valor exato
   const ks=Object.keys(c.ajustes).sort();
   $('#aj-list').innerHTML=ks.map(k=>`<button class="row link-row" data-aj="${esc(k)}"><span>${esc(mesLongo(k))}</span><b class="row-v num">${money(c.ajustes[k])}</b>${CHEV}</button>`).join('')
@@ -826,6 +912,12 @@ Object.entries(PLANO_CAMPOS).forEach(([id,k])=>document.getElementById(id).addEv
   if(k==='nome')cfg.nome=v.trim();else if(k==='inicio'){if(!isMonth(v))return;cfg.inicio=v}else cfg[k]=lerReais(v);
   if(JSON.stringify(cfg[k])===JSON.stringify(S.config[k]))return;
   saveConfig(cfg);toast('Salvo')}));
+// limite por categoria: mesmo jeito dos valores do plano (toca e vira número; salva ao sair do campo)
+$('#lc-list').addEventListener('focusin',e=>{const el=e.target.closest('input.lc');if(!el)return;const v=S.config.limCat&&S.config.limCat[el.dataset.cat];el.value=v>0?String(round2(v)).replace('.',','):'';setTimeout(()=>el.select(),0)});
+$('#lc-list').addEventListener('focusout',e=>{if(e.target.closest('input.lc'))setTimeout(renderAjustes,0)});
+$('#lc-list').addEventListener('change',e=>{const el=e.target.closest('input.lc');if(!el)return;const k=el.dataset.cat,v=lerReais(el.value);
+  const cfg=JSON.parse(JSON.stringify(S.config)),lc=Object.assign({},cfg.limCat);if(v>0)lc[k]=v;else delete lc[k];
+  if(JSON.stringify(lc)===JSON.stringify(S.config.limCat||{}))return;cfg.limCat=lc;saveConfig(cfg);toast(v>0?`Limite de ${catOf(k).n}: ${money(v)} por mês`:`${catOf(k).n} sem limite`)});
 $('#c-pagto').addEventListener('change',e=>{const cfg=JSON.parse(JSON.stringify(S.config));
   if(e.target.value==='ultimo-util')cfg.pagto='ultimo-util';else delete cfg.pagto;
   mesSel=null;gMesRef=null;saveConfig(cfg);toast(cfg.pagto?'O mês agora começa no dia do salário':'O mês volta a começar na semana do 1º sábado')});
@@ -959,13 +1051,13 @@ function revisarImport(lin,cartao,op){
     const n0=lg.length+lc.length;lg=lg.filter(g=>!deix.has(g.id));lc=lc.filter(c=>!deix.has(c.id));deixN=n0-lg.length-lc.length}
   const box=$('#imp-box');box.hidden=false;setTimeout(()=>box.scrollIntoView({block:'center',behavior:reduce?'auto':'smooth'}),60);
   const fora=[entradas&&`${entradas} entrada(s)`,faturas&&`${faturas} pagamento(s) de fatura`,op.pulados&&`${op.pulados} parcela(s), tarifa(s) ou fixo(s) do crédito`,op.erros&&`${op.erros} linha(s) ilegível(is)`].filter(Boolean).join(', ');
-  const conta=lg.filter(g=>g.fonte!=='cartao'),cred=lg.filter(g=>g.fonte==='cartao');
+  const doConta=lg.filter(g=>g.fonte!=='cartao'),cred=lg.filter(g=>g.fonte==='cartao');
   const linha=p=>{const i=lg.indexOf(p);return`<div class="imp"><input type="checkbox" id="ix-${i}" ${p.on?'checked':''} aria-label="Importar ${esc(p.desc)}"><label for="ix-${i}" style="min-width:0"><b>${esc(p.desc)}</b><br><span style="color:var(--muted)">${esc(diaCurto(parseD(p.data)))} · ${money(p.valor)}${p.nota?' · '+esc(p.nota):''}</span></label><select id="ix-c-${i}" aria-label="Categoria">${CATS.map(c=>`<option value="${c.k}" ${c.k===p.cat?'selected':''}>${esc(c.n)}</option>`).join('')}</select></div>`};
   const total=lg.length+lc.length;
   const cab=op.of?`<p>Nubank pelo Open Finance${op.desde?` desde ${esc(diaCurto(parseD(op.desde)))}`:''}: ${total?`${lg.length} saída(s)${lc.length?` e ${lc.length} movimento(s) da caixinha`:''} para conferir.`:'nada novo para importar.'}${total&&lg.some(g=>!g.on)?` ${lg.filter(g=>g.on).length+lc.filter(c=>c.on).length} vêm marcadas.`:''}${jaN?` ${jaN} já estava(m) no Leve.`:''}${deixN?` ${deixN} você deixou de fora antes.`:''}${fora?` Ficaram de fora: ${fora}.`:''}${op.atualizado?` O banco mandou dados pela última vez ${esc(op.atualizado)}.`:''}</p>`
     :`<p>Extrato da conta: ${gastos.length} saída(s)${caixa.length?` e ${caixa.length} movimento(s) da caixinha`:''}.${fora?` Ficaram de fora: ${fora}.`:''} Desmarcados: já lançados e idas e voltas. Saída logo depois de um resgate da caixinha entra como paga com a caixinha.</p>`;
   box.innerHTML=cab+(lg.length?iaLinha:'')+
-    (conta.length?`<h3 class="imp-h">Saídas da conta</h3>`+conta.map(linha).join(''):'')+
+    (doConta.length?`<h3 class="imp-h">Saídas da conta</h3>`+doConta.map(linha).join(''):'')+
     (cred.length?`<h3 class="imp-h">Crédito</h3>`+cred.map(linha).join(''):'')+
     (lc.length?`<h3 class="imp-h">Caixinha</h3>`+lc.map((c,i)=>`<div class="imp" style="grid-template-columns:auto minmax(0,1fr)"><input type="checkbox" id="ic-${i}" ${c.on?'checked':''} aria-label="Importar movimento da caixinha"><label for="ic-${i}" style="min-width:0"><b>${c.tipo==='resgate'?'Resgate da caixinha':'Guardado na caixinha'}</b><br><span style="color:var(--muted)">${esc(diaCurto(parseD(c.data)))} · ${money(c.valor)}${c.nota?' · '+esc(c.nota):''}</span></label></div>`).join(''):'')+
     (total?`<button class="primary" id="imp-ok" style="margin-top:10px">Importar selecionados</button>`:'');

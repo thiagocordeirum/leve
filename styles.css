@@ -823,3 +823,16 @@ kbd{display:inline-grid;place-items:center;min-width:22px;height:22px;padding:0 
 .aj-sec>.rows+.grp-f{margin-top:-8px}
 #lk-linha:disabled{opacity:.6}
 .sheet .rows{box-shadow:var(--sombra)}
+
+/* De olho (Início): o que o Leve notou, com uma ação para cada */
+.olho-card{display:flex;flex-direction:column;padding:6px 16px 4px}
+.olho-h{display:flex;align-items:baseline;justify-content:space-between;gap:10px;padding:10px 0 4px}
+.olho-h b{font-family:var(--display);font-weight:400;font-size:19px;letter-spacing:-.01em}
+.olho-h small{font-size:13px;color:var(--muted)}
+.olho-i{display:grid;grid-template-columns:auto minmax(0,1fr);gap:12px;padding:12px 0;align-items:start}
+.olho-i+.olho-i{border-top:1px solid var(--line)}
+.olho-i p{margin:2px 0 8px;font-size:14px;line-height:1.45}
+.olho-i p b{font-weight:600}
+.olho-b{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.olho-b .pill-btn{min-height:36px}
+.olho-b .link{min-height:36px}

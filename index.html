@@ -65,6 +65,7 @@
       <button class="sec" data-q="guardar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 10h14v9a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2z"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/><path d="M12 13v4M10 15h4"/></svg>Guardar</button>
     </div>
     <div class="tiles" id="tiles"></div>
+    <div class="card olho-card" id="olho" role="region" aria-label="De olho" hidden></div>
     <button class="card r-cta" id="r-cta" hidden><span class="ico" style="--c:var(--roxo)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg></span><span style="min-width:0"><b id="r-cta-t">Resumo do mês</b><small id="r-cta-p"></small></span><span class="deck" aria-hidden="true"><i></i><i></i><i></i></span></button>
     </div>
     <div class="col-b">
@@ -92,6 +93,8 @@
     <div class="col-b">
     <div class="sec-h"><h2>Semanas</h2><span class="link muted" id="m-porsem"></span></div>
     <div class="card"><div class="weeks" id="weeks"></div></div>
+    <div class="sec-h" id="lcm-h"><h2>Limites por categoria</h2><button class="link" id="lcm-mudar" data-go="6">Definir</button></div>
+    <div class="card"><div class="weeks" id="lc-mes"></div></div>
     <div class="sec-h"><h2>Próximos meses</h2><span class="link muted">livre por mês</span></div>
     <div class="card"><div class="future" id="future"></div></div>
     <div class="sec-h"><h2>Fixos deste mês</h2></div>
@@ -237,6 +240,11 @@
       <div class="grp-h"><span>Custos fixos e parcelas</span><span id="fx-tot"></span></div>
       <div class="rows" id="fx-list"></div>
       <p class="grp-f">O mês de cada custo é o mês em que a fatura é paga.</p>
+    </div>
+    <div class="grp">
+      <div class="grp-h">Limite por categoria</div>
+      <div class="rows" id="lc-list"></div>
+      <p class="grp-f">Opcional: um teto por mês do plano, dentro do livre (vale-refeição, mobilidade e caixinha não contam). O Leve avisa no Início e no Telegram quando chegar a 80% e ao limite.</p>
     </div>
     <div class="grp">
       <div class="grp-h">Faturas com valor exato</div>

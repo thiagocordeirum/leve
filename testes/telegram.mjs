@@ -189,6 +189,18 @@ ok("alerta pedido pelo app: nada novo, nada enviado", rr.status === 200 && (awai
 rr = await H(new Request("https://f/telegram", { method: "POST", body: JSON.stringify({ acao: "alerta" }) }));
 ok("alerta sem login: 401", rr.status === 401);
 
+// limite por categoria (config.limCat): 80% e 100%, uma vez cada por categoria e mês, numa frase só
+relogio("2026-11-17T15:00:00Z");  // terça 17/11, meio-dia: nenhum aviso agendado nessa hora
+db.perfis[1].config.limCat = { lazer: 100, comida: 50, nada: 10 };
+const GC = (data, valor, cat, fonte = "conta") => db.gastos.push({ user_id: "u2", id: "cl" + db.gastos.length, data, valor, cat, fonte, descricao: "Teste", criado: new RealDate().toISOString() });
+GC("2026-11-17", 85, "lazer"); GC("2026-11-17", 60, "comida"); GC("2026-11-17", 500, "comida", "vr");
+await avisos();
+ok("categorias: Rolê em 80% e Comida passou (vale-refeição não conta), numa mensagem", enviados.length === 1 && para(777) === "Em novembro: <b>Rolê</b> já usou R$ 85,00 de R$ 100,00 e <b>Comida</b> passou <b>R$ 10,00</b> do limite de R$ 50,00.", para(777));
+await avisos(); ok("alerta de categoria não se repete", !enviados.length);
+GC("2026-11-17", 15, "lazer");
+await avisos(); ok("categoria chega a 100%: avisa uma vez", para(777) === "Em novembro: <b>Rolê</b> chegou ao limite de R$ 100,00.", para(777));
+db.gastos = db.gastos.filter((g) => !String(g.id).startsWith("cl")); delete db.perfis[1].config.limCat;
+
 // painel /avisos e botões
 relogio("2026-11-18T15:00:00Z");
 webhook.allowed_updates = ["message"];  // registro antigo, de antes dos botões
